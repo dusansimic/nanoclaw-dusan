@@ -93,3 +93,12 @@ in `mise.local.toml` or the shell. Use a different `deploy/.env` password if you
 
 The host container has the Docker socket. Access to the socket is the same as root on the machine.
 Run this stack only on a machine you trust. Do not expose the OneCLI console (`10254`) to a network.
+
+## Fork notes
+
+- This fork has the OneCLI, Telegram and Codex skills applied in trunk. Upstream expects a clean trunk.
+- The upstream `Registry skills` workflow tests that clean-trunk rule. It is disabled in this fork (`gh workflow disable "Registry skills"`).
+  Enable it again only on a branch without applied skills.
+- The fork carries copies of the upstream `channels` and `providers` branches. `/add-<channel>` skills copy from `channels`.
+  Refresh them after an upstream update:
+  `git fetch upstream channels providers && git push origin upstream/channels:refs/heads/channels upstream/providers:refs/heads/providers`.
