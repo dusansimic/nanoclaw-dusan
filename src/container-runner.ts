@@ -23,6 +23,7 @@ import {
   GROUPS_DIR,
   INSTALL_SLUG,
   TIMEZONE,
+  AGENT_SOURCE,
 } from './config.js';
 import { CONTAINER_PLUGINS_DIR, materializeContainerJson } from './container-config.js';
 import { getAllContainerConfigs, getContainerConfig } from './db/container-configs.js';
@@ -1331,26 +1332,30 @@ export async function buildMounts(
     });
   }
 
-  // Shared agent-runner source — read-only, same code for all groups.
-  const agentRunnerSrc = path.join(projectRoot, 'container', 'agent-runner', 'src');
-  mounts.push({
-    hostPath: agentRunnerSrc,
-    containerPath: '/app/src',
-    readonly: true,
-    mountClass: 'install-surface',
-    scope,
-  });
-
-  // Shared skills — read-only, symlinks in .claude-shared/skills/ point here.
-  const skillsSrc = path.join(projectRoot, 'container', 'skills');
-  if (fs.existsSync(skillsSrc)) {
+  // Shared agent-runner source and skills — read-only, same code for all
+  // groups. In `image` mode the agent image already holds both paths.
+  if (AGENT_SOURCE === 'mount') {
+    // Shared agent-runner source — read-only, same code for all groups.
+    const agentRunnerSrc = path.join(projectRoot, 'container', 'agent-runner', 'src');
     mounts.push({
-      hostPath: skillsSrc,
-      containerPath: '/app/skills',
+      hostPath: agentRunnerSrc,
+      containerPath: '/app/src',
       readonly: true,
       mountClass: 'install-surface',
       scope,
     });
+
+    // Shared skills — read-only, symlinks in .claude-shared/skills/ point here.
+    const skillsSrc = path.join(projectRoot, 'container', 'skills');
+    if (fs.existsSync(skillsSrc)) {
+      mounts.push({
+        hostPath: skillsSrc,
+        containerPath: '/app/skills',
+        readonly: true,
+        mountClass: 'install-surface',
+        scope,
+      });
+    }
   }
 
   // Additional mounts from container config — already vetted by the allowlist.

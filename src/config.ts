@@ -23,6 +23,8 @@ const envConfig = readEnvFile([
   'WEBHOOK_HOST',
   'NANOCLAW_ABSOLUTE_CEILING_MS',
   'NANOCLAW_CLAIM_STUCK_MS',
+  'NANOCLAW_AGENT_SOURCE',
+  'NANOCLAW_HOST_PROJECT_ROOT',
 ]);
 
 /**
@@ -67,6 +69,36 @@ export const ASSISTANT_HAS_OWN_NUMBER =
 
 // Absolute paths needed for container mounts
 const PROJECT_ROOT = process.cwd();
+
+// Where the agent-runner source and container skills come from. `mount` (the
+// default) binds them read-only from the checkout; `image` means the agent
+// image already holds /app/src and /app/skills. Any other value stops startup:
+// a typo must not silently pick the wrong source of executed code.
+export type AgentSourceMode = 'mount' | 'image';
+export function parseAgentSource(raw: string): AgentSourceMode {
+  const value = raw.trim().toLowerCase();
+  if (value === '') return 'mount';
+  if (value === 'mount' || value === 'image') return value;
+  throw new Error(`Invalid NANOCLAW_AGENT_SOURCE "${raw}": expected "mount" or "image"`);
+}
+export const AGENT_SOURCE: AgentSourceMode = parseAgentSource(
+  process.env.NANOCLAW_AGENT_SOURCE || envConfig.NANOCLAW_AGENT_SOURCE || '',
+);
+
+// Set when this host runs inside a container: the project root as the Docker
+// daemon sees it. Used only for `-v` sources sent to the daemon.
+export function parseHostProjectRoot(raw: string): string | undefined {
+  const value = raw.trim();
+  if (value === '') return undefined;
+  if (!path.isAbsolute(value)) {
+    throw new Error(`Invalid NANOCLAW_HOST_PROJECT_ROOT "${raw}": must be an absolute path`);
+  }
+  return path.resolve(value);
+}
+export const HOST_PROJECT_ROOT: string | undefined = parseHostProjectRoot(
+  process.env.NANOCLAW_HOST_PROJECT_ROOT || envConfig.NANOCLAW_HOST_PROJECT_ROOT || '',
+);
+
 const HOME_DIR = process.env.HOME || os.homedir();
 
 // Mount security: allowlist stored OUTSIDE project root, never mounted into containers

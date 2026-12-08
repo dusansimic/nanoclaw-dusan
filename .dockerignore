@@ -1,0 +1,22 @@
+# Build-context filter for the repo-root context (deploy/host.Dockerfile).
+# The agent image builds from the container/ context instead; Docker reads
+# container/.dockerignore for that one, so keep both files valid on their own.
+.git
+.github
+node_modules
+**/node_modules
+dist
+**/dist
+data
+groups
+logs
+store
+.env
+.env*
+**/.env*
+!.env.example
+deploy/state
+deploy/.env
+.nanoclaw
+.worktrees
+*.log

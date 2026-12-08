@@ -39,7 +39,7 @@
 import os from 'os';
 import path from 'path';
 
-import { DATA_DIR, GROUPS_DIR } from '../config.js';
+import { DATA_DIR, GROUPS_DIR, HOST_PROJECT_ROOT } from '../config.js';
 import { EGRESS_NETWORK, egressNetworkArgs, ensureEgressNetwork, onEgressNetworkOnly } from '../egress-lockdown.js';
 import { readEnvFile } from '../env.js';
 import { log } from '../log.js';
@@ -91,6 +91,9 @@ registerSessionDriver(
   (policy) =>
     new DockerSessionDriver({
       ...policy,
+      hostPathTranslation: HOST_PROJECT_ROOT
+        ? { projectRoot: process.cwd(), hostProjectRoot: HOST_PROJECT_ROOT }
+        : undefined,
       networkArgsFor: dockerNetworkArgs,
       // An adopted container keeps the network it was spawned with. Under
       // lockdown it must match what dockerNetworkArgs gives a new one.

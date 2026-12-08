@@ -20,3 +20,24 @@ describe('container/Dockerfile system packages', () => {
     expect(baseAptPackages()).toContain('poppler-utils');
   });
 });
+
+describe('container/Dockerfile baked source', () => {
+  // NANOCLAW_AGENT_SOURCE=image runs the host with no source mounts, so the
+  // image itself must carry the agent-runner source and container skills.
+  it('copies agent-runner/src to /app/src and skills to /app/skills', () => {
+    expect(dockerfile).toMatch(/^COPY agent-runner\/src \/app\/src$/m);
+    expect(dockerfile).toMatch(/^COPY skills \/app\/skills$/m);
+  });
+
+  it('copies the source after the dependency layers so source edits keep their cache', () => {
+    const src = dockerfile.indexOf('COPY agent-runner/src /app/src');
+    expect(src).toBeGreaterThan(dockerfile.indexOf('bun install --frozen-lockfile'));
+    expect(src).toBeGreaterThan(dockerfile.indexOf('install-cli-tools.sh /tmp/cli-tools.json'));
+  });
+
+  it('copies the source before the provenance labels, which must stay last', () => {
+    const src = dockerfile.indexOf('COPY skills /app/skills');
+    expect(src).toBeGreaterThan(-1);
+    expect(src).toBeLessThan(dockerfile.indexOf('ARG AGENT_RUNNER_LOCK_SHA256'));
+  });
+});
