@@ -62,3 +62,8 @@ forks.md
 # Library templates copied in by setup or create_agent are install state.
 /templates/*
 !/templates/README.md
+
+# Containerized deployment state and secrets (deploy/)
+deploy/state/
+deploy/.env
+!deploy/.env.example

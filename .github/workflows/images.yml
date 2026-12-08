@@ -1,0 +1,146 @@
+# Builds the two NanoClaw images (agent, host) and publishes them to GHCR.
+#   push to main      build + push  sha-<short> and latest
+#   pull request      build only (no login, no push)
+#   workflow_dispatch build + push from the chosen ref (latest only on main)
+# The host image is built against the agent image of the same commit.
+name: images
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'container/**'
+      - 'src/**'
+      - 'setup/**'
+      - 'scripts/**'
+      - 'bin/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
+      - '.npmrc'
+      - '.dockerignore'
+      - 'deploy/**'
+      - '.claude/skills/**'
+      - '.github/workflows/images.yml'
+  pull_request:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  agent:
+    runs-on: ubuntu-26.04
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ steps.names.outputs.agent }}
+      host_image: ${{ steps.names.outputs.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Image names (lowercase owner)
+        id: names
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "agent=${REGISTRY}/${owner}/nanoclaw-agent" >> "$GITHUB_OUTPUT"
+          echo "host=${REGISTRY}/${owner}/nanoclaw-host" >> "$GITHUB_OUTPUT"
+
+      - name: Lockfile hash
+        id: lock
+        run: echo "sha=$(sha256sum container/agent-runner/bun.lock | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ steps.names.outputs.agent }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: container
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AGENT_RUNNER_LOCK_SHA256=${{ steps.lock.outputs.sha }}
+            IMAGE_SOURCE=ghcr
+          cache-from: type=gha,scope=agent
+          cache-to: type=gha,scope=agent,mode=max
+
+  host:
+    needs: agent
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Agent image reference
+        id: agent
+        env:
+          AGENT_IMAGE: ${{ needs.agent.outputs.image }}
+          DIGEST: ${{ needs.agent.outputs.digest }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            # Nothing was pushed on a PR; the digest is not resolvable. Use a
+            # local ref: this build only proves the host image builds.
+            echo "ref=${AGENT_IMAGE}:sha-${SHA::7}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${AGENT_IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ needs.agent.outputs.host_image }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/host.Dockerfile
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AGENT_IMAGE=${{ steps.agent.outputs.ref }}
+          cache-from: type=gha,scope=host
+          cache-to: type=gha,scope=host,mode=max

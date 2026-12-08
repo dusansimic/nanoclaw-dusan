@@ -9,12 +9,16 @@
 # Runs Claude Agent SDK in isolated Linux VM with browser automation.
 #
 # Runtime split:
-#   - agent-runner (our TypeScript code): Bun, mounted RO at /app/src by host
+#   - agent-runner (our TypeScript code): Bun, at /app/src
 #   - globally-installed Node CLIs (claude-code, agent-browser): pnpm + Node
 #
-# Source is never baked in — /app/src is provided by a shared read-only
-# bind mount at runtime (see src/container-runner.ts). Source-only changes
-# never require an image rebuild.
+# Source is baked in LAST (see "Agent-runner source and skills" below) so a
+# source-only change rebuilds two small layers, never the dependency layers.
+# In the default NANOCLAW_AGENT_SOURCE=mount mode the host still bind-mounts
+# the checkout's copy read-only over /app/src and /app/skills at spawn (see
+# src/container-runner.ts), so the baked copy is shadowed and source-only
+# changes need no image rebuild. With NANOCLAW_AGENT_SOURCE=image the host adds
+# no source mounts and this baked copy runs.
 
 # Pinned by digest so a rebuild cannot reuse a cached older base; bump tag and digest together.
 FROM node:22.23.5-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
@@ -83,8 +87,8 @@ RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" && \
     test "$(bun --version)" = "${BUN_VERSION}"
 
 # ---- agent-runner deps -------------------------------------------------------
-# Deps are cached independently of CLI versions. Source is NOT baked in —
-# it's provided by the shared RO mount at runtime.
+# Deps are cached independently of CLI versions. Source is copied in near the
+# end of this file, so editing it never invalidates the dependency layers.
 WORKDIR /app
 
 COPY agent-runner/package.json agent-runner/bun.lock ./
@@ -126,13 +130,21 @@ RUN --mount=type=cache,target=/root/.cache/pnpm \
     sh /tmp/install-cli-tools.sh /tmp/cli-tools.json
 
 # ---- ncl CLI wrapper ----------------------------------------------------------
-# Actual script lives in the mounted source at /app/src/cli/ncl.ts.
+# Actual script lives in the agent-runner source at /app/src/cli/ncl.ts.
 RUN printf '#!/bin/sh\nexec bun /app/src/cli/ncl.ts "$@"\n' > /usr/local/bin/ncl && \
     chmod +x /usr/local/bin/ncl
 
 # ---- Entrypoint --------------------------------------------------------------
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
+
+# ---- Agent-runner source and skills ------------------------------------------
+# Baked for NANOCLAW_AGENT_SOURCE=image (host runs with no source mounts). Kept
+# after every dependency layer, before the labels. Owned by root, world-readable;
+# the agent runs as `node` and only reads them. In mount mode the host's RO bind
+# mounts cover these paths, so the copy is harmless there.
+COPY agent-runner/src /app/src
+COPY skills /app/skills
 
 # ---- Workspace + permissions -------------------------------------------------
 RUN mkdir -p /workspace/group /workspace/extra && \

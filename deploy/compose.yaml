@@ -1,0 +1,86 @@
+# NanoClaw in Docker, from images built by CI (.github/workflows/images.yml).
+# Code is inside the images. Only state is bind-mounted from ${NANOCLAW_STATE}.
+# Run it through mise (mise.toml sets all variables). See README.md.
+name: ${COMPOSE_PROJECT_NAME:-nanoclaw}
+
+services:
+  onecli-db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: onecli
+      POSTGRES_PASSWORD: ${ONECLI_DB_PASSWORD:?run "mise run init" first}
+      POSTGRES_DB: onecli
+    volumes:
+      - onecli-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U onecli']
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 10
+
+  onecli:
+    # Keep equal to "onecli-gateway" in .claude/skills/add-onecli/versions.json.
+    image: ghcr.io/onecli/onecli:1.45.0
+    restart: unless-stopped
+    depends_on:
+      onecli-db: { condition: service_healthy }
+    extra_hosts: ['host.docker.internal:host-gateway']
+    ports:
+      # Console and API: this machine only.
+      - '127.0.0.1:${ONECLI_API_PORT:-10254}:10254'
+      # Proxy: docker0 only. Agent containers reach it through host.docker.internal.
+      - '${DOCKER_BRIDGE_IP:-172.17.0.1}:${ONECLI_GATEWAY_PORT:-10255}:10255'
+    environment:
+      DATABASE_URL: postgresql://onecli:${ONECLI_DB_PASSWORD:?run "mise run init" first}@onecli-db:5432/onecli
+      # Empty = local mode (single user, no login).
+      NEXTAUTH_SECRET: ''
+      APP_URL: http://127.0.0.1:${ONECLI_API_PORT:-10254}
+      GATEWAY_API_URL: http://127.0.0.1:10255
+      INTERNAL_API_URL: http://localhost:10254
+      # Proxy address that OneCLI hands to agent containers.
+      GATEWAY_BASE_URL: host.docker.internal:${ONECLI_GATEWAY_PORT:-10255}
+    volumes:
+      - onecli-app-data:/app/data
+
+  nanoclaw:
+    image: ghcr.io/dusansimic/nanoclaw-host:${NANOCLAW_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      - onecli
+    # Host network: the host process reaches OneCLI on 127.0.0.1 and serves
+    # webhooks on this machine.
+    network_mode: host
+    init: true
+    user: '${HOST_UID:?run through mise}:${HOST_GID:?run through mise}'
+    group_add: ['${DOCKER_GID:?run through mise}']
+    stop_grace_period: 30s
+    environment:
+      HOME: /home/node
+      # The onecli CLI (installed by setup) lives in $HOME/.local/bin.
+      PATH: /home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      TZ: ${TZ:-UTC}
+      NANOCLAW_INSTALL_ID: ${NANOCLAW_INSTALL_ID:?run through mise}
+      # The Docker daemon resolves agent mount paths on the machine, not in
+      # this container. /app/{data,groups} live under this path on the machine.
+      NANOCLAW_HOST_PROJECT_ROOT: ${NANOCLAW_STATE:?run through mise}
+      NANOCLAW_ONECLI_API_HOST: http://127.0.0.1:${ONECLI_API_PORT:-10254}
+      NANOCLAW_NO_DIAGNOSTICS: '1'
+      # New agent groups use Codex unless set otherwise (per group: ncl groups config update --provider).
+      DEFAULT_AGENT_PROVIDER: ${DEFAULT_AGENT_PROVIDER:-codex}
+      # tini is not PID 1 here (compose init is). Silences its warning.
+      TINI_SUBREAPER: '1'
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - ${NANOCLAW_STATE}/data:/app/data
+      - ${NANOCLAW_STATE}/groups:/app/groups
+      - ${NANOCLAW_STATE}/logs:/app/logs
+      - ${NANOCLAW_STATE}/store:/app/store
+      - ${NANOCLAW_STATE}/templates:/app/templates
+      - ${NANOCLAW_STATE}/config:/app/config
+      - ${NANOCLAW_STATE}/home:/home/node
+
+volumes:
+  onecli-pgdata: {}
+  onecli-app-data: {}
