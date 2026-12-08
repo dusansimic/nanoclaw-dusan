@@ -19,6 +19,7 @@
 import { createHash } from 'crypto';
 import fs from 'fs';
 import os from 'os';
+import path from 'path';
 
 import { log } from '../log.js';
 
@@ -50,8 +51,19 @@ import {
   type SessionWatch,
 } from './types.js';
 
+/**
+ * For a host that runs inside a container: the project root as THIS process
+ * sees it, and the same directory as the Docker daemon sees it. Only the
+ * `-v` sources sent to the daemon are translated; checks stay local.
+ */
+export interface HostPathTranslation {
+  projectRoot: string;
+  hostProjectRoot: string;
+}
+
 export interface DockerDriverOptions extends MountPolicy {
   cli?: Cli;
+  hostPathTranslation?: HostPathTranslation;
   /** Docker network the session's containers attach to, resolved by the overlay. */
   networkArgsFor?: (spec: SessionSpec) => string[];
   /** `attachedNetworks` lists the adopted container's networks, read only when called. */
@@ -194,7 +206,9 @@ export class DockerSessionDriver implements SessionDriver {
           const container = extra[i];
           const auxiliaryName = auxiliaryNames[i];
           created.push(auxiliaryName);
-          this.#cli.run(containerCreateArgs(spec, container, auxiliaryName, auxiliaryNetworkArgs()));
+          this.#cli.run(
+            containerCreateArgs(spec, container, auxiliaryName, auxiliaryNetworkArgs(), this.opts.hostPathTranslation),
+          );
           const alias =
             spec.networkAccess.target.kind === 'session-container' && spec.networkAccess.target.role === container.role
               ? spec.networkAccess.endpoint
@@ -204,7 +218,13 @@ export class DockerSessionDriver implements SessionDriver {
       }
       created.push(name);
       this.#cli.run(
-        containerCreateArgs(spec, agent, name, privateNetwork ? ['--network', privateNetwork] : networkArgs),
+        containerCreateArgs(
+          spec,
+          agent,
+          name,
+          privateNetwork ? ['--network', privateNetwork] : networkArgs,
+          this.opts.hostPathTranslation,
+        ),
       );
     } catch (error) {
       for (const createdName of created.reverse()) {
@@ -894,6 +914,7 @@ function containerCreateArgs(
   container: ContainerSpec,
   name: string,
   networkArgs: readonly string[],
+  translation?: HostPathTranslation,
 ): string[] {
   const args = ['create', '--rm', '--name', name];
   args.push(...labelArgs(labelsForKey(spec.key, container.role, { ...spec.labels, ...(container.labels ?? {}) })));
@@ -903,7 +924,7 @@ function containerCreateArgs(
   args.push(...userArgs(spec));
   args.push(...envArgs(container.env));
   args.push(...envArgs(container.contributedEnv ?? {}));
-  args.push(...mountArgs(container.mounts));
+  args.push(...mountArgs(container.mounts, translation));
   args.push(...networkArgs);
   if (container.command && container.command.length > 0) {
     args.push('--entrypoint', container.command[0]);
@@ -954,11 +975,26 @@ export function userArgs(spec: SessionSpec): string[] {
   return spec.runAs ? ['--user', `${spec.runAs.uid}:${spec.runAs.gid}`] : [];
 }
 
-export function mountArgs(mounts: readonly MountSpec[]): string[] {
-  return mounts.flatMap((m) => [
-    '-v',
-    m.mode === 'ro' ? `${m.hostPath}:${m.containerPath}:ro` : `${m.hostPath}:${m.containerPath}`,
-  ]);
+/**
+ * Swap the project-root prefix for the daemon-side root. Matches the root
+ * itself or a child (`root + sep`); a sibling like `/app2` for root `/app`
+ * does not match. Any other path is returned unchanged.
+ */
+export function translateHostPath(source: string, translation?: HostPathTranslation): string {
+  if (!translation) return source;
+  const { projectRoot, hostProjectRoot } = translation;
+  if (source === projectRoot) return hostProjectRoot;
+  const prefix = projectRoot.endsWith(path.sep) ? projectRoot : projectRoot + path.sep;
+  if (!source.startsWith(prefix)) return source;
+  const base = hostProjectRoot.endsWith(path.sep) ? hostProjectRoot.slice(0, -1) : hostProjectRoot;
+  return base + path.sep + source.slice(prefix.length);
+}
+
+export function mountArgs(mounts: readonly MountSpec[], translation?: HostPathTranslation): string[] {
+  return mounts.flatMap((m) => {
+    const source = translateHostPath(m.hostPath, translation);
+    return ['-v', m.mode === 'ro' ? `${source}:${m.containerPath}:ro` : `${source}:${m.containerPath}`];
+  });
 }
 
 export function envArgs(env: Record<string, string>): string[] {

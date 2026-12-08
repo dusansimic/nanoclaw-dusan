@@ -15,6 +15,8 @@ import {
   auxiliaryNetworkArgs,
   dockerEventToSessionEvent,
   ensureDockerRunning,
+  mountArgs,
+  translateHostPath,
 } from './docker-driver.js';
 import { FakeCli } from './fake-cli.js';
 import { withSessionEvents } from './session-events.js';
@@ -1277,4 +1279,58 @@ it('does not report successful teardown when the Docker daemon refuses removal',
   const handle = await driver().prepare(fixtureSpec());
   cli.responses.unshift({ match: /^(stop|rm|inspect) /, throws: new Error('Cannot connect to the Docker daemon') });
   await expect(handle.stop('shutdown')).rejects.toMatchObject({ kind: 'runtime-unavailable' });
+});
+
+describe('host path translation', () => {
+  const translation = { projectRoot: '/app', hostProjectRoot: '/srv/state' };
+
+  it('translates the root itself and children', () => {
+    expect(translateHostPath('/app', translation)).toBe('/srv/state');
+    expect(translateHostPath('/app/data/v2-sessions/g', translation)).toBe('/srv/state/data/v2-sessions/g');
+  });
+
+  it('does not match a sibling prefix or outside paths', () => {
+    expect(translateHostPath('/app2/data', translation)).toBe('/app2/data');
+    expect(translateHostPath('/home/node/.config/x', translation)).toBe('/home/node/.config/x');
+  });
+
+  it('is a no-op without translation', () => {
+    expect(translateHostPath('/app/data', undefined)).toBe('/app/data');
+  });
+
+  it('emits translated -v sources and keeps the ro suffix', () => {
+    const args = mountArgs(
+      [
+        {
+          hostPath: '/app/groups/g',
+          containerPath: '/workspace/agent',
+          mode: 'rw',
+          class: 'group-state',
+          groupScope: 'g',
+        },
+        { hostPath: '/opt/extra', containerPath: '/extra', mode: 'ro', class: 'allowlisted-extra', groupScope: 'g' },
+      ],
+      translation,
+    );
+    expect(args).toEqual(['-v', '/srv/state/groups/g:/workspace/agent', '-v', '/opt/extra:/extra:ro']);
+  });
+
+  it('checks existence on the local path and sends the translated one to docker', async () => {
+    const spec = fixtureSpec();
+    const local = spec.containers[0].mounts[0].hostPath;
+    const d = new DockerSessionDriver({
+      ...FIXTURE_POLICY,
+      cli,
+      hostPathTranslation: { projectRoot: local, hostProjectRoot: '/translated' },
+    });
+    await d.prepare(spec);
+    expect(fs.existsSync).toHaveBeenCalledWith(local);
+    const args = createArgs();
+    expect(args).toContain(
+      '/translated:' +
+        spec.containers[0].mounts[0].containerPath +
+        (spec.containers[0].mounts[0].mode === 'ro' ? ':ro' : ''),
+    );
+    expect(args.join(' ')).not.toContain(`${local}:`);
+  });
 });
